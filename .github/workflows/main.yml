@@ -1,0 +1,432 @@
+package com.jarviscar.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.text.Normalizer
+import java.util.Locale
+
+class MainActivity : Activity() {
+
+    private var car = SimulatedCar()
+
+    private lateinit var statusText: TextView
+    private lateinit var stateText: TextView
+    private lateinit var answerText: TextView
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        createInterface()
+        configureTextToSpeech()
+        configureSpeechRecognizer()
+        updateState()
+    }
+
+    private fun createInterface() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 36, 36, 36)
+        }
+
+        content.addView(makeText("JARVIS CAR", 30f))
+        content.addView(makeText("Versão 0.1 — MODO SIMULADOR", 18f))
+        content.addView(makeText(
+            "Nenhum comando físico é enviado ao veículo nesta versão.",
+            16f
+        ))
+
+        statusText = makeText("Pronto.", 17f)
+        content.addView(statusText)
+
+        stateText = makeText("", 18f)
+        content.addView(stateText)
+
+        answerText = makeText("Toque no botão e diga um comando.", 18f)
+        content.addView(answerText)
+
+        content.addView(Button(this).apply {
+            text = "Falar com o Jarvis"
+            setOnClickListener { checkMicrophonePermission() }
+        })
+
+        content.addView(Button(this).apply {
+            text = "Simular: ligar/desligar A/C"
+            setOnClickListener {
+                car = car.copy(acOn = !car.acOn)
+                respond(
+                    if (car.acOn) "Simulação: ar-condicionado ligado."
+                    else "Simulação: ar-condicionado desligado."
+                )
+            }
+        })
+
+        content.addView(Button(this).apply {
+            text = "Simular: temperatura em 22 graus"
+            setOnClickListener {
+                handleCommand("coloque a temperatura em 22 graus")
+            }
+        })
+
+        content.addView(Button(this).apply {
+            text = "Simular: baixar todos os vidros"
+            setOnClickListener {
+                handleCommand("baixe todos os vidros")
+            }
+        })
+
+        content.addView(Button(this).apply {
+            text = "Simular: subir todos os vidros"
+            setOnClickListener {
+                handleCommand("suba todos os vidros")
+            }
+        })
+
+        val scrollView = ScrollView(this)
+        scrollView.addView(content)
+        setContentView(scrollView)
+    }
+
+    private fun makeText(value: String, size: Float): TextView {
+        return TextView(this).apply {
+            text = value
+            textSize = size
+            setPadding(0, 14, 0, 14)
+        }
+    }
+
+    private fun configureTextToSpeech() {
+        tts = TextToSpeech(this) { result ->
+            ttsReady = result == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.setLanguage(Locale("pt", "BR"))
+            }
+        }
+    }
+
+    private fun configureSpeechRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            statusText.text =
+                "Reconhecimento de voz indisponível. Instale ou ative o aplicativo Google."
+            return
+        }
+
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+
+                override fun onReadyForSpeech(params: Bundle?) {
+                    statusText.text = "Ouvindo..."
+                }
+
+                override fun onBeginningOfSpeech() {
+                    statusText.text = "Pode falar."
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val commands = results?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )
+
+                    val command = commands?.firstOrNull()
+                    if (command.isNullOrBlank()) {
+                        respond("Não entendi o comando.")
+                    } else {
+                        statusText.text = "Você disse: $command"
+                        handleCommand(command)
+                    }
+                }
+
+                override fun onError(error: Int) {
+                    statusText.text = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH ->
+                            "Não entendi. Tente novamente."
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            "Nenhuma fala detectada."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            "Permissão do microfone necessária."
+                        else -> "Erro no reconhecimento de voz: $error"
+                    }
+                }
+
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+    }
+
+    private fun checkMicrophonePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startListening()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+
+        if (requestCode == 100 &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        ) {
+            startListening()
+        } else {
+            respond("Permissão do microfone necessária.")
+        }
+    }
+
+    private fun startListening() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+
+        try {
+            speechRecognizer?.startListening(intent)
+        } catch (exception: Exception) {
+            respond("Não consegui iniciar o reconhecimento de voz.")
+        }
+    }
+
+    private fun handleCommand(rawCommand: String) {
+        val command = rawCommand.normalizeCommand()
+
+        when {
+            "modo calor" in command -> {
+                car = car.copy(
+                    acOn = true,
+                    temperature = 20,
+                    windows = WindowId.entries.associateWith { 0 }
+                )
+                respond(
+                    "Simulação: modo calor ativado. " +
+                            "Ar em 20 graus e vidros fechados."
+                )
+            }
+
+            "vidro" in command -> {
+                handleWindowCommand(command)
+            }
+
+            "temperatura" in command || "graus" in command -> {
+                handleTemperatureCommand(command)
+            }
+
+            "ventil" in command -> {
+                handleFanCommand(command)
+            }
+
+            "deslig" in command &&
+                    ("ar" in command || "climat" in command) -> {
+                car = car.copy(acOn = false)
+                respond("Simulação: ar-condicionado desligado.")
+            }
+
+            "lig" in command &&
+                    ("ar" in command || "climat" in command) -> {
+                car = car.copy(acOn = true)
+                respond("Simulação: ar-condicionado ligado.")
+            }
+
+            else -> {
+                respond(
+                    "Comando ainda não configurado. " +
+                            "Tente controlar a temperatura, a ventilação ou os vidros."
+                )
+            }
+        }
+    }
+
+    private fun handleTemperatureCommand(command: String) {
+        val number = Regex("\\b(\\d{1,2})\\b")
+            .find(command)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull()
+
+        car = when {
+            number != null -> {
+                car.copy(temperature = number.coerceIn(16, 30))
+            }
+
+            "aument" in command || "sub" in command -> {
+                car.copy(temperature = (car.temperature + 1).coerceAtMost(30))
+            }
+
+            "dimin" in command ||
+                    "reduz" in command ||
+                    "baix" in command -> {
+                car.copy(temperature = (car.temperature - 1).coerceAtLeast(16))
+            }
+
+            else -> car
+        }
+
+        respond("Simulação: temperatura em ${car.temperature} graus.")
+    }
+
+    private fun handleFanCommand(command: String) {
+        car = when {
+            "aument" in command || "sub" in command ->
+                car.copy(fan = (car.fan + 1).coerceAtMost(7))
+
+            "dimin" in command ||
+                    "reduz" in command ||
+                    "baix" in command ->
+                car.copy(fan = (car.fan - 1).coerceAtLeast(1))
+
+            else -> car
+        }
+
+        respond("Simulação: ventilação no nível ${car.fan}.")
+    }
+
+    private fun handleWindowCommand(command: String) {
+        val opening = "baix" in command || "abr" in command
+        val closing = "sub" in command || "fech" in command
+
+        if (!opening && !closing) {
+            respond("Diga se deseja baixar ou subir os vidros.")
+            return
+        }
+
+        val targets = when {
+            "motorista" in command ->
+                setOf(WindowId.DRIVER)
+
+            "traseiro esquerdo" in command ->
+                setOf(WindowId.REAR_LEFT)
+
+            "traseiro direito" in command ->
+                setOf(WindowId.REAR_RIGHT)
+
+            "traseir" in command ->
+                setOf(WindowId.REAR_LEFT, WindowId.REAR_RIGHT)
+
+            "passageiro" in command ->
+                setOf(WindowId.FRONT_PASSENGER)
+
+            else -> WindowId.entries.toSet()
+        }
+
+        val updatedWindows = car.windows.toMutableMap()
+
+        targets.forEach { window ->
+            val current = updatedWindows[window] ?: 0
+
+            updatedWindows[window] = when {
+                opening && ("pouco" in command || "fresta" in command) ->
+                    (current + 20).coerceAtMost(100)
+
+                opening && "metade" in command -> 50
+                opening -> 100
+
+                closing && "pouco" in command ->
+                    (current - 20).coerceAtLeast(0)
+
+                else -> 0
+            }
+        }
+
+        car = car.copy(windows = updatedWindows)
+
+        respond(
+            if (opening) "Simulação: comando para baixar os vidros executado."
+            else "Simulação: comando para subir os vidros executado."
+        )
+    }
+
+    private fun respond(message: String) {
+        answerText.text = message
+        updateState()
+
+        if (ttsReady) {
+            tts?.speak(
+                message,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "jarvis-response"
+            )
+        }
+    }
+
+    private fun updateState() {
+        val windowState = car.windows.entries.joinToString("\n") {
+            "${it.key.description}: ${windowPosition(it.value)}"
+        }
+
+        stateText.text = """
+            A/C: ${if (car.acOn) "ligado" else "desligado"}
+            Temperatura: ${car.temperature} °C
+            Ventilação: ${car.fan}
+
+            $windowState
+        """.trimIndent()
+    }
+
+    private fun windowPosition(position: Int): String {
+        return when (position) {
+            0 -> "fechado"
+            100 -> "totalmente aberto"
+            else -> "$position% aberto — estimativa"
+        }
+    }
+
+    override fun onDestroy() {
+        speechRecognizer?.destroy()
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
+
+private enum class WindowId(val description: String) {
+    DRIVER("Motorista"),
+    FRONT_PASSENGER("Passageiro dianteiro"),
+    REAR_LEFT("Traseiro esquerdo"),
+    REAR_RIGHT("Traseiro direito")
+}
+
+private data class SimulatedCar(
+    val acOn: Boolean = false,
+    val temperature: Int = 22,
+    val fan: Int = 3,
+    val windows: Map<WindowId, Int> =
+        WindowId.entries.associateWith { 0 }
+)
+
+private fun String.normalizeCommand(): String {
+    return Normalizer.normalize(this, Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}"), "")
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
